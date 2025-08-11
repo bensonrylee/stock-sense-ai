@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { stockAPI } from '../services/api';
-import io, { Socket } from 'socket.io-client';
+import { supabase } from '../services/supabase';
 import './OptionsFlow.css';
 
 interface Greeks {
@@ -52,92 +51,137 @@ export const OptionsFlow: React.FC<OptionsFlowProps> = ({ symbol, currentPrice }
   const [selectedExpiration, setSelectedExpiration] = useState<string>('all');
   const [isConnected, setIsConnected] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
-  const socketRef = useRef<Socket | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
+  const channelRef = useRef<any>(null);
 
   // Fetch initial flow data
   const { data: flowData, isLoading, refetch } = useQuery({
     queryKey: ['optionsFlow', symbol],
     queryFn: async () => {
-      const response = await stockAPI.get(`/api/options/${symbol}/flow`);
-      return response.data;
+      const { data, error } = await supabase
+        .from('options_flow')
+        .select('*')
+        .eq('symbol', symbol)
+        .order('timestamp', { ascending: false })
+        .limit(100);
+      
+      if (error) throw error;
+      
+      return { 
+        flows: data?.map(item => ({
+          timestamp: item.timestamp,
+          strike: item.strike,
+          type: item.option_type,
+          expiration: item.expiration_date,
+          volume: item.volume,
+          openInterest: item.open_interest,
+          volumeOIRatio: item.volume / Math.max(item.open_interest, 1),
+          premiumPaid: item.total_premium,
+          executionType: item.execution_type,
+          aggressor: item.aggressor,
+          unusualScore: item.unusual_score,
+          bid: 0, // Would need to fetch from snapshots
+          ask: 0,
+          last: item.premium,
+          greeks: {
+            delta: 0.5, // Would need to calculate or store
+            gamma: 0.1,
+            theta: -0.05,
+            vega: 0.2,
+            rho: 0.01
+          }
+        })) || [],
+        patterns: [] // Would need pattern detection service
+      };
     },
-    refetchInterval: 30000, // Refetch every 30 seconds
+    refetchInterval: 30000,
     enabled: !!symbol
   });
 
-  // Setup WebSocket connection
+  // Setup Supabase Realtime connection
   useEffect(() => {
     if (!symbol) return;
 
-    const socket = io(import.meta.env.VITE_API_URL || 'http://localhost:3001', {
-      transports: ['websocket'],
-      reconnection: true,
-      reconnectionAttempts: 5,
-      reconnectionDelay: 1000
-    });
+    console.log(`Setting up realtime subscription for options flow: ${symbol}`);
+    setIsConnected(true);
 
-    socketRef.current = socket;
-
-    socket.on('connect', () => {
-      console.log('WebSocket connected for options flow');
-      setIsConnected(true);
-      
-      // Join symbol-specific room
-      socket.emit('subscribe-options', { 
-        symbol,
-        type: 'flow'
+    // Subscribe to options flow for this symbol
+    const channel = supabase
+      .channel(`options-flow-${symbol}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'options_flow',
+          filter: `symbol=eq.${symbol}`
+        },
+        (payload) => {
+          console.log('New options flow:', payload.new);
+          
+          const newFlow: FlowItem = {
+            timestamp: payload.new.timestamp,
+            strike: payload.new.strike,
+            type: payload.new.option_type,
+            expiration: payload.new.expiration_date,
+            volume: payload.new.volume,
+            openInterest: payload.new.open_interest,
+            volumeOIRatio: payload.new.volume / Math.max(payload.new.open_interest, 1),
+            premiumPaid: payload.new.total_premium,
+            executionType: payload.new.execution_type,
+            aggressor: payload.new.aggressor,
+            unusualScore: payload.new.unusual_score,
+            bid: 0, // Would need to fetch from snapshots
+            ask: 0,
+            last: payload.new.premium,
+            greeks: {
+              delta: 0.5,
+              gamma: 0.1,
+              theta: -0.05,
+              vega: 0.2,
+              rho: 0.01
+            }
+          };
+          
+          setFlows(prev => [newFlow, ...prev].slice(0, 100));
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'unusual_activity',
+          filter: `symbol=eq.${symbol}`
+        },
+        (payload) => {
+          if (payload.new.unusual_score >= 7) {
+            showNotification({
+              type: payload.new.potential_strategy?.includes('call') ? 'call' : 'put',
+              strike: payload.new.premium_paid,
+              score: payload.new.unusual_score,
+              flags: [payload.new.execution_type]
+            });
+          }
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          console.log(`Subscribed to realtime options flow for ${symbol}`);
+          setIsConnected(true);
+        } else if (status === 'CHANNEL_ERROR') {
+          console.error(`Failed to subscribe to options flow for ${symbol}`);
+          setIsConnected(false);
+        }
       });
-    });
 
-    socket.on('disconnect', () => {
-      console.log('WebSocket disconnected');
-      setIsConnected(false);
-    });
-
-    // Listen for new options flow
-    socket.on('options-flow', (data: any) => {
-      if (data.symbol === symbol) {
-        const newFlow: FlowItem = {
-          timestamp: data.timestamp,
-          strike: data.strike,
-          type: data.type,
-          expiration: data.expiration,
-          volume: data.volume,
-          openInterest: data.openInterest,
-          volumeOIRatio: data.volumeOIRatio,
-          premiumPaid: data.premiumPaid,
-          executionType: data.executionType,
-          aggressor: data.aggressor,
-          unusualScore: data.unusualScore,
-          bid: data.bid,
-          ask: data.ask,
-          last: data.last,
-          greeks: data.greeks
-        };
-        
-        setFlows(prev => [newFlow, ...prev].slice(0, 100)); // Keep last 100
-      }
-    });
-
-    // Listen for unusual activity alerts
-    socket.on('unusual-activity', (data: any) => {
-      if (data.symbol === symbol && data.score >= 7) {
-        // Show notification for high-scoring unusual activity
-        showNotification(data);
-      }
-    });
-
-    // Listen for pattern detection
-    socket.on('pattern-detected', (data: any) => {
-      if (data.symbol === symbol) {
-        setPatterns(prev => [data.pattern, ...prev].slice(0, 10));
-      }
-    });
+    channelRef.current = channel;
 
     return () => {
-      socket.emit('unsubscribe-options', { symbol });
-      socket.disconnect();
+      console.log(`Unsubscribing from options flow: ${symbol}`);
+      if (channelRef.current) {
+        supabase.removeChannel(channelRef.current);
+      }
     };
   }, [symbol]);
 

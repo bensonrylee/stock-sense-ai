@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { stockAPI } from '../services/api';
+import { supabase } from '../services/supabase';
 import {
   LineChart,
   Line,
@@ -70,17 +70,64 @@ export const UnusualActivity: React.FC<UnusualActivityProps> = ({ symbol, curren
   const [selectedActivity, setSelectedActivity] = useState<UnusualActivityItem | null>(null);
   const [minScore, setMinScore] = useState(5);
   const [showHistorical, setShowHistorical] = useState(false);
+  const [historicalAccuracy, setHistoricalAccuracy] = useState<any>(null);
 
   // Fetch unusual activity data
   const { data: activityData, isLoading, refetch } = useQuery({
     queryKey: ['unusualActivity', symbol, minScore],
     queryFn: async () => {
-      const response = await stockAPI.get(`/api/options/${symbol}/unusual`, {
-        params: { minScore }
+      const { data, error } = await supabase.functions.invoke('options-analysis', {
+        body: { 
+          symbol,
+          action: 'unusual',
+          minScore 
+        }
       });
-      return response.data;
+      
+      if (error) throw error;
+      
+      return {
+        unusualActivity: data?.unusual_activity?.map((item: any) => ({
+          contract: {
+            strike: item.strike || 0,
+            type: item.potential_strategy?.includes('call') ? 'call' : 'put',
+            expiration: item.detected_at || new Date().toISOString(),
+            volume: item.volume || 0,
+            openInterest: item.open_interest || 0,
+            volumeOIRatio: item.volume / Math.max(item.open_interest, 1),
+            premiumPaid: item.premium_paid || 0,
+            impliedVolatility: 0.3, // Would need IV calculation
+            greeks: {
+              delta: 0.5,
+              gamma: 0.1,
+              theta: -0.05,
+              vega: 0.2
+            }
+          },
+          score: item.unusual_score || 0,
+          flags: [item.execution_type, ...(item.sentiment_flags || [])],
+          volumeMultiple: item.volume / Math.max(item.open_interest * 0.1, 1),
+          smartMoneyConfidence: item.smart_money_confidence || 0,
+          potentialStrategy: item.potential_strategy || 'Unknown',
+          historicalContext: item.historical_context || 'No historical data available',
+          smartMoneyIndicators: {
+            orderSize: item.premium_paid > 1000000 ? 'Large' : 'Medium',
+            executionQuality: item.execution_type === 'sweep' ? 'Aggressive' : 'Passive',
+            timing: 'Market Hours',
+            priceImprovement: false,
+            hiddenLiquidity: false,
+            confidence: item.smart_money_confidence || 0
+          }
+        })) || [],
+        aggregateMetrics: {
+          putCallRatio: data?.put_call_ratio || 1.0,
+          skewDirection: data?.skew_direction || 'neutral',
+          averageIV: data?.average_iv || 0.3,
+          totalVolume: data?.total_volume || 0
+        }
+      };
     },
-    refetchInterval: 60000, // Refetch every minute
+    refetchInterval: 60000,
     enabled: !!symbol
   });
 
@@ -88,13 +135,74 @@ export const UnusualActivity: React.FC<UnusualActivityProps> = ({ symbol, curren
   const { data: marketData } = useQuery({
     queryKey: ['marketUnusual'],
     queryFn: async () => {
-      const response = await stockAPI.get('/api/market/unusual', {
-        params: { limit: 10, minScore: 7 }
+      const { data, error } = await supabase.functions.invoke('market-scanner', {
+        body: { 
+          action: 'scan',
+          limit: 10, 
+          minScore: 7 
+        }
       });
-      return response.data;
+      
+      if (error) throw error;
+      
+      return {
+        marketSentiment: {
+          sentiment: data?.market_sentiment || 'Neutral'
+        },
+        topUnusualActivity: data?.top_unusual?.map((item: any) => ({
+          symbol: item.symbol,
+          type: item.potential_strategy?.includes('call') ? 'call' : 'put',
+          strike: item.strike || 0,
+          score: item.unusual_score || 0,
+          premiumPaid: item.premium_paid || 0
+        })) || []
+      };
     },
-    refetchInterval: 120000 // Refetch every 2 minutes
+    refetchInterval: 120000
   });
+
+  // Fetch historical accuracy data
+  const { data: backtestData } = useQuery({
+    queryKey: ['backtestMetrics'],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('backtest_metrics')
+        .select('*')
+        .order('calculation_date', { ascending: false })
+        .limit(1);
+      
+      if (error) throw error;
+      return data?.[0] || null;
+    },
+    refetchInterval: 300000 // Refetch every 5 minutes
+  });
+
+  // Set up realtime subscription for new unusual activity
+  useEffect(() => {
+    if (!symbol) return;
+
+    const channel = supabase
+      .channel(`unusual-activity-${symbol}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'unusual_activity',
+          filter: `symbol=eq.${symbol}`
+        },
+        (payload) => {
+          console.log('New unusual activity detected:', payload.new);
+          // Trigger a refetch to get the latest data
+          refetch();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [symbol, refetch]);
 
   const getSeverityIcon = (score: number) => {
     if (score >= 8) return '🔥';
@@ -404,6 +512,46 @@ export const UnusualActivity: React.FC<UnusualActivityProps> = ({ symbol, curren
                 </span>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {backtestData && (
+        <div className="backtest-accuracy-section">
+          <h3>📈 Algorithm Performance</h3>
+          <div className="accuracy-metrics">
+            <div className="accuracy-grid">
+              <div className="accuracy-card">
+                <div className="accuracy-label">7-Day Accuracy</div>
+                <div className={`accuracy-value ${backtestData.accuracy_7day >= 60 ? 'good' : backtestData.accuracy_7day >= 40 ? 'moderate' : 'poor'}`}>
+                  {backtestData.accuracy_7day?.toFixed(1)}%
+                </div>
+              </div>
+              <div className="accuracy-card">
+                <div className="accuracy-label">High Score Signals</div>
+                <div className="accuracy-value">
+                  {backtestData.high_score_accuracy?.toFixed(1)}%
+                </div>
+              </div>
+              <div className="accuracy-card">
+                <div className="accuracy-label">Sweep Accuracy</div>
+                <div className="accuracy-value">
+                  {backtestData.sweep_accuracy?.toFixed(1)}%
+                </div>
+              </div>
+              <div className="accuracy-card">
+                <div className="accuracy-label">Total Signals</div>
+                <div className="accuracy-value">
+                  {backtestData.total_signals?.toLocaleString()}
+                </div>
+              </div>
+            </div>
+            <div className="accuracy-note">
+              <span>Performance based on {backtestData.total_signals} backtested signals</span>
+              <span className="last-updated">
+                Updated: {new Date(backtestData.calculation_date).toLocaleDateString()}
+              </span>
+            </div>
           </div>
         </div>
       )}

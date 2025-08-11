@@ -1,0 +1,61 @@
+{
+  "name": "stocksense-ai",
+  "version": "2.0.0",
+  "description": "Advanced Options Flow Analysis & Unusual Activity Detection Platform",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=frontend",
+    "build": "npm run build --workspace=frontend",
+    "build:production": "npm run build:production --workspace=frontend",
+    "build:development": "npm run build:development --workspace=frontend",
+    "lint": "npm run lint --workspace=frontend",
+    "lint:fix": "npm run lint:fix --workspace=frontend",
+    "type-check": "npm run type-check --workspace=frontend",
+    "test": "npm run test --workspace=frontend",
+    "test:integration": "npm run test:integration --workspace=frontend",
+    "clean": "npm run clean --workspace=frontend && rm -rf node_modules",
+    "deploy": "npm run deploy --workspace=frontend",
+    "deploy:preview": "npm run deploy:preview --workspace=frontend",
+    "supabase:start": "supabase start",
+    "supabase:stop": "supabase stop",
+    "supabase:status": "supabase status",
+    "supabase:db:reset": "supabase db reset",
+    "supabase:functions:deploy": "supabase functions deploy",
+    "supabase:functions:serve": "supabase functions serve",
+    "supabase:gen:types": "supabase gen types typescript --local > frontend/src/types/supabase.ts",
+    "setup": "npm install && npm install --workspace=frontend",
+    "postinstall": "echo 'StockSense AI setup complete. Run npm run dev to start development server.'"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yourusername/stocksense-ai.git"
+  },
+  "keywords": [
+    "options-trading",
+    "stock-analysis", 
+    "unusual-activity",
+    "black-scholes",
+    "real-time-data",
+    "supabase",
+    "react",
+    "typescript"
+  ],
+  "author": "StockSense AI Team",
+  "license": "MIT",
+  "devDependencies": {
+    "supabase": "^1.127.0",
+    "concurrently": "^8.2.2"
+  },
+  "engines": {
+    "node": ">=18.0.0",
+    "npm": ">=8.0.0"
+  },
+  "config": {
+    "supabase_project_id": "huntkdmbjonwwsbqffuk",
+    "vercel_project_id": "your-vercel-project-id"
+  }
+}

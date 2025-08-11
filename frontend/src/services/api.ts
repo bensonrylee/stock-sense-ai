@@ -1,41 +1,5 @@
-import axios from 'axios';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
-
-const api = axios.create({
-  baseURL: API_URL,
-  headers: {
-    'Content-Type': 'application/json',
-  },
-  timeout: 10000,
-});
-
-api.interceptors.request.use(
-  (config) => {
-    console.log(`Making ${config.method?.toUpperCase()} request to ${config.url}`);
-    return config;
-  },
-  (error) => {
-    console.error('Request error:', error);
-    return Promise.reject(error);
-  }
-);
-
-api.interceptors.response.use(
-  (response) => {
-    return response;
-  },
-  (error) => {
-    if (error.response) {
-      console.error('Response error:', error.response.data);
-    } else if (error.request) {
-      console.error('No response received:', error.request);
-    } else {
-      console.error('Error:', error.message);
-    }
-    return Promise.reject(error);
-  }
-);
+import { supabase } from './supabase';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 
 export interface StockData {
   symbol: string;
@@ -66,29 +30,239 @@ export interface HistoricalData {
 }
 
 export const stockAPI = {
+  /**
+   * Get stock data for a symbol using Supabase Edge Function
+   */
   getStock: async (symbol: string): Promise<StockData> => {
-    const response = await api.get(`/api/stock/${symbol}`);
-    return response.data;
+    console.log(`Fetching stock data for ${symbol}`);
+    
+    const { data, error } = await supabase.functions.invoke('stock-data', {
+      body: { symbol }
+    });
+
+    if (error) {
+      console.error('Error fetching stock data:', error);
+      throw error;
+    }
+
+    // Transform the response to match our interface
+    const stockInfo = data?.stockInfo || {};
+    return {
+      symbol: stockInfo.symbol || symbol,
+      name: stockInfo.shortName || symbol,
+      price: stockInfo.regularMarketPrice || 0,
+      previousClose: stockInfo.regularMarketPreviousClose || 0,
+      change: stockInfo.regularMarketChange || 0,
+      changePercent: stockInfo.regularMarketChangePercent || 0,
+      volume: stockInfo.regularMarketVolume || 0,
+      marketCap: stockInfo.marketCap || 0,
+      dayHigh: stockInfo.regularMarketDayHigh || 0,
+      dayLow: stockInfo.regularMarketDayLow || 0,
+      weekHigh52: stockInfo.fiftyTwoWeekHigh || 0,
+      weekLow52: stockInfo.fiftyTwoWeekLow || 0,
+      pe: stockInfo.trailingPE || null,
+      eps: stockInfo.trailingEps || null,
+      beta: stockInfo.beta || null,
+      timestamp: new Date().toISOString()
+    };
   },
 
+  /**
+   * Get historical price data for a symbol
+   */
   getHistoricalData: async (symbol: string, period: string = '1mo'): Promise<HistoricalData[]> => {
-    const response = await api.get(`/api/stock/${symbol}/history`, {
-      params: { period }
+    console.log(`Fetching historical data for ${symbol}, period: ${period}`);
+    
+    const { data, error } = await supabase.functions.invoke('stock-data', {
+      body: { 
+        symbol,
+        action: 'history',
+        period 
+      }
     });
-    return response.data;
+
+    if (error) {
+      console.error('Error fetching historical data:', error);
+      throw error;
+    }
+
+    return data?.historicalData || [];
   },
 
+  /**
+   * Get options analysis for a symbol
+   */
+  getOptionsAnalysis: async (symbol: string) => {
+    console.log(`Fetching options analysis for ${symbol}`);
+    
+    const { data, error } = await supabase.functions.invoke('options-analysis', {
+      body: { symbol }
+    });
+
+    if (error) {
+      console.error('Error fetching options analysis:', error);
+      throw error;
+    }
+
+    return data;
+  },
+
+  /**
+   * Search for stocks
+   */
   searchStocks: async (query: string) => {
-    const response = await api.get('/api/search', {
-      params: { q: query }
+    console.log(`Searching stocks for query: ${query}`);
+    
+    const { data, error } = await supabase.functions.invoke('stock-data', {
+      body: { 
+        action: 'search',
+        query 
+      }
     });
-    return response.data;
+
+    if (error) {
+      console.error('Error searching stocks:', error);
+      throw error;
+    }
+
+    return data?.searchResults || [];
   },
 
+  /**
+   * Get trending stocks from market scanner
+   */
   getTrending: async (): Promise<StockData[]> => {
-    const response = await api.get('/api/trending');
-    return response.data;
+    console.log('Fetching trending stocks');
+    
+    const { data, error } = await supabase.functions.invoke('market-scanner', {
+      body: { 
+        action: 'trending',
+        limit: 10 
+      }
+    });
+
+    if (error) {
+      console.error('Error fetching trending stocks:', error);
+      throw error;
+    }
+
+    return data?.trending?.map((item: any) => ({
+      symbol: item.symbol,
+      name: item.name || item.symbol,
+      price: item.price || 0,
+      previousClose: item.previousClose || 0,
+      change: item.change || 0,
+      changePercent: item.changePercent || 0,
+      volume: item.volume || 0,
+      marketCap: item.marketCap || 0,
+      dayHigh: item.dayHigh || 0,
+      dayLow: item.dayLow || 0,
+      weekHigh52: item.weekHigh52 || 0,
+      weekLow52: item.weekLow52 || 0,
+      pe: item.pe || null,
+      eps: item.eps || null,
+      beta: item.beta || null,
+      timestamp: new Date().toISOString()
+    })) || [];
+  },
+
+  /**
+   * Subscribe to real-time options flow for a symbol
+   */
+  subscribeToFlow: (symbol: string, callback: (payload: any) => void): RealtimeChannel => {
+    console.log(`Subscribing to options flow for ${symbol}`);
+    
+    return supabase
+      .channel(`options-flow-${symbol}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'options_flow',
+          filter: `symbol=eq.${symbol}`
+        },
+        callback
+      )
+      .subscribe();
+  },
+
+  /**
+   * Subscribe to unusual activity alerts for a symbol
+   */
+  subscribeToUnusualActivity: (symbol: string, callback: (payload: any) => void): RealtimeChannel => {
+    console.log(`Subscribing to unusual activity for ${symbol}`);
+    
+    return supabase
+      .channel(`unusual-activity-${symbol}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'unusual_activity',
+          filter: `symbol=eq.${symbol}`
+        },
+        callback
+      )
+      .subscribe();
+  },
+
+  /**
+   * Subscribe to market-wide unusual activity (for premium users)
+   */
+  subscribeToMarketActivity: (callback: (payload: any) => void): RealtimeChannel => {
+    console.log('Subscribing to market-wide unusual activity');
+    
+    return supabase
+      .channel('market-unusual-activity')
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'unusual_activity',
+          filter: 'unusual_score=gte.7'
+        },
+        callback
+      )
+      .subscribe();
+  },
+
+  /**
+   * Unsubscribe from a realtime channel
+   */
+  unsubscribe: (channel: RealtimeChannel) => {
+    console.log('Unsubscribing from channel');
+    supabase.removeChannel(channel);
+  },
+
+  /**
+   * Track API usage for the current user
+   */
+  trackUsage: async (userId: string, callType: string = 'api') => {
+    try {
+      const today = new Date().toISOString().split('T')[0];
+      
+      // Upsert usage record
+      const { error } = await supabase
+        .from('user_usage')
+        .upsert({
+          user_id: userId,
+          date: today,
+          api_calls: 1
+        }, {
+          onConflict: 'user_id,date',
+          count: 'exact'
+        });
+
+      if (error) {
+        console.error('Error tracking usage:', error);
+      }
+    } catch (error) {
+      console.error('Error in trackUsage:', error);
+    }
   }
 };
 
-export default api;
+export default stockAPI;
