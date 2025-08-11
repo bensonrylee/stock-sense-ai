@@ -1,0 +1,10 @@
+[function]
+memory = 512
+timeout = 30
+
+[env]
+SUPABASE_URL = ""
+SUPABASE_SERVICE_ROLE_KEY = ""
+
+[build]
+command = "echo 'Building options-analysis function'"

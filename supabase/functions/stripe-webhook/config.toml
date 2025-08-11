@@ -1,0 +1,12 @@
+[function]
+memory = 256
+timeout = 15
+
+[env]
+SUPABASE_URL = ""
+SUPABASE_SERVICE_ROLE_KEY = ""
+STRIPE_SECRET_KEY = ""
+STRIPE_WEBHOOK_SECRET = ""
+
+[build]
+command = "echo 'Building stripe-webhook function'"
