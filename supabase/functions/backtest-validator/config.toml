@@ -1,0 +1,10 @@
+[function]
+memory = 256
+timeout = 120
+
+[env]
+SUPABASE_URL = ""
+SUPABASE_SERVICE_ROLE_KEY = ""
+
+[build]
+command = "echo 'Building backtest-validator function'"
